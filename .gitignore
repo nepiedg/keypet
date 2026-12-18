@@ -1,5 +1,6 @@
 ﻿/target/
-/dist/
+/dist/*
+!/dist/KeyPet-win-x64.zip
 /*.png
 desktop-shot.png
 desktop-key-a.png

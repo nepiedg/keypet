@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align, Align2, Color32, FontFamily, FontId, Layout, Pos2, Rect, RichText, Shape, Stroke,
+    self, Align, Align2, Color32, FontFamily, FontId, Layout, Pos2, Rect, RichText, Stroke,
     StrokeKind, Vec2,
 };
 
@@ -20,32 +20,24 @@ const KEY_DOWN: Color32 = Color32::from_rgb(111, 231, 221);
 const TEXT: Color32 = Color32::from_rgb(244, 242, 255);
 const MUTED: Color32 = Color32::from_rgb(137, 144, 168);
 const TEAL: Color32 = Color32::from_rgb(111, 231, 221);
-const PINK: Color32 = Color32::from_rgb(255, 143, 163);
-const YELLOW: Color32 = Color32::from_rgb(255, 213, 128);
-const CREAM: Color32 = Color32::from_rgb(255, 232, 199);
-const FUR: Color32 = Color32::from_rgb(246, 168, 95);
-const FUR_LIGHT: Color32 = Color32::from_rgb(255, 204, 137);
-const INK: Color32 = Color32::from_rgb(74, 45, 54);
 const BAR_HOLD: Duration = Duration::from_millis(1250);
 const BAR_FADE: Duration = Duration::from_millis(360);
+
+#[derive(Clone, Copy)]
+struct BarBoxMetrics {
+    key_size: f32,
+    plus_size: f32,
+    inner_gap: f32,
+    box_pad: f32,
+    box_gap: f32,
+    min_width: f32,
+}
 
 #[derive(Clone, Debug)]
 pub struct AppConfig {
     pub settings: Settings,
     pub demo: bool,
     pub open_settings: bool,
-}
-
-struct Particle {
-    x: f32,
-    y: f32,
-    vx: f32,
-    vy: f32,
-    life: f32,
-    max_life: f32,
-    size: f32,
-    color: Color32,
-    seed: u32,
 }
 
 pub struct KeyPetApp {
@@ -59,21 +51,15 @@ pub struct KeyPetApp {
     hardware_down: HashSet<Keycode>,
     demo_down: HashSet<Keycode>,
 
-    history: VecDeque<Keycode>,
     last_key: Option<Keycode>,
     last_key_at: Option<Instant>,
     bar_history: VecDeque<Vec<Keycode>>,
     bar_held: HashSet<Keycode>,
     bar_combo: Vec<Keycode>,
     bar_last_active: Option<Instant>,
-    key_count: u64,
-    particles: Vec<Particle>,
 
     started: Instant,
     last_tick: Instant,
-    bounce_y: f32,
-    bounce_velocity: f32,
-    rng_state: u64,
 
     demo: bool,
     hidden: bool,
@@ -121,20 +107,14 @@ impl KeyPetApp {
             input_events,
             hardware_down: HashSet::new(),
             demo_down: HashSet::new(),
-            history: VecDeque::new(),
             last_key: None,
             last_key_at: None,
             bar_history: VecDeque::new(),
             bar_held: HashSet::new(),
             bar_combo: Vec::new(),
             bar_last_active: None,
-            key_count: 0,
-            particles: Vec::new(),
             started: now,
             last_tick: now,
-            bounce_y: 0.0,
-            bounce_velocity: 0.0,
-            rng_state: 0xC0FF_EE12_3456_789A,
             demo: config.demo,
             hidden: false,
             hwnd: None,
@@ -147,7 +127,6 @@ impl KeyPetApp {
 
     fn tick(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
-        let dt = (now - self.last_tick).as_secs_f32().min(0.05);
         self.last_tick = now;
 
         while let Ok(event) = self.input_events.try_recv() {
@@ -157,7 +136,6 @@ impl KeyPetApp {
             self.tick_demo(now);
         }
         self.update_bar_state(now);
-        self.animate(dt);
         self.sync_window(ctx, now);
         self.maybe_save(now);
     }
@@ -196,8 +174,8 @@ impl KeyPetApp {
             }
             Keycode::B => {
                 self.settings.mode = match self.settings.mode {
-                    DisplayMode::Pet => DisplayMode::Bar,
-                    DisplayMode::Bar => DisplayMode::Pet,
+                    DisplayMode::Keyboard => DisplayMode::Bar,
+                    DisplayMode::Bar => DisplayMode::Keyboard,
                 };
                 self.settings_open = false;
                 self.mark_settings_dirty();
@@ -269,17 +247,6 @@ impl KeyPetApp {
     fn note_key_down(&mut self, key: Keycode, now: Instant) {
         self.last_key = Some(key);
         self.last_key_at = Some(now);
-        self.key_count = self.key_count.saturating_add(1);
-        if self.settings.show_modifiers || !is_modifier(key) {
-            self.history.push_back(key);
-            while self.history.len() > 64 {
-                self.history.pop_front();
-            }
-        }
-        self.bounce_velocity = -205.0;
-        if self.settings.animate {
-            self.spawn_particles(key);
-        }
     }
 
     fn tick_demo(&mut self, now: Instant) {
@@ -375,67 +342,6 @@ impl KeyPetApp {
         collect_bar_tokens(&self.bar_history, &self.bar_combo, cap)
     }
 
-    fn animate(&mut self, dt: f32) {
-        if !self.settings.animate {
-            self.bounce_y = 0.0;
-            self.bounce_velocity = 0.0;
-            self.particles.clear();
-            return;
-        }
-        self.bounce_velocity += -self.bounce_y * 190.0 * dt;
-        self.bounce_velocity *= (-8.0 * dt).exp();
-        self.bounce_y += self.bounce_velocity * dt;
-        if self.bounce_y.abs() < 0.03 && self.bounce_velocity.abs() < 0.5 {
-            self.bounce_y = 0.0;
-            self.bounce_velocity = 0.0;
-        }
-
-        for particle in &mut self.particles {
-            particle.life -= dt;
-            particle.x += particle.vx * dt;
-            particle.y += particle.vy * dt;
-            particle.vy += 90.0 * dt;
-            particle.vx *= (-0.8 * dt).exp();
-        }
-        self.particles.retain(|particle| particle.life > 0.0);
-    }
-
-    fn next_random(&mut self) -> f32 {
-        self.rng_state = self
-            .rng_state
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        ((self.rng_state >> 40) as u32 as f32) / (1u32 << 24) as f32
-    }
-
-    fn spawn_particles(&mut self, key: Keycode) {
-        let color = match key {
-            Keycode::Space | Keycode::Enter => YELLOW,
-            Keycode::LShift | Keycode::RShift | Keycode::LControl | Keycode::RControl => PINK,
-            _ => TEAL,
-        };
-        for _ in 0..7 {
-            let angle = -1.35 + self.next_random() * 2.7;
-            let speed = 45.0 + self.next_random() * 105.0;
-            let life = 0.45 + self.next_random() * 0.55;
-            let size = 2.0 + self.next_random() * 3.0;
-            let seed = self.rng_state as u32;
-            let x = self.next_random() * 80.0 - 40.0;
-
-            self.particles.push(Particle {
-                x,
-                y: -65.0,
-                vx: angle.cos() * speed,
-                vy: angle.sin() * speed - 35.0,
-                life,
-                max_life: life,
-                size,
-                color,
-                seed,
-            });
-        }
-    }
-
     fn request_placement(&mut self, delay_ms: u64) {
         self.pending_placement = Some(Instant::now() + Duration::from_millis(delay_ms));
     }
@@ -485,7 +391,7 @@ impl KeyPetApp {
             overlay::place_center(hwnd);
         } else {
             match self.settings.mode {
-                DisplayMode::Pet => overlay::place_bottom_right(hwnd, 28, 56),
+                DisplayMode::Keyboard => overlay::place_bottom_right(hwnd, 24, 28),
                 DisplayMode::Bar => overlay::place_bottom_center(hwnd, 10),
             }
         }
@@ -510,14 +416,6 @@ impl KeyPetApp {
         }
         self.settings_dirty = false;
     }
-
-    fn displayed_history(&self) -> Vec<Keycode> {
-        self.history
-            .iter()
-            .copied()
-            .filter(|key| self.settings.show_modifiers || !is_modifier(*key))
-            .collect()
-    }
 }
 
 impl KeyPetApp {
@@ -533,40 +431,13 @@ impl KeyPetApp {
                 let area = ui.max_rect();
                 let painter = ui.painter().clone();
                 match self.settings.mode {
-                    DisplayMode::Pet => self.paint_pet_mode(&painter, area),
+                    DisplayMode::Keyboard => self.paint_keyboard_mode(&painter, area),
                     DisplayMode::Bar => self.paint_bar_mode(&painter, area),
                 }
 
-                if !self.mouse_passthrough_applied && self.settings.mode == DisplayMode::Pet {
-                    let card = area.shrink(6.0);
-                    let (set_button, hide_button) = pet_action_rects(card);
-                    if ui
-                        .interact(
-                            set_button,
-                            egui::Id::new("keypet-settings-button"),
-                            egui::Sense::click(),
-                        )
-                        .clicked()
-                    {
-                        self.toggle_settings(ctx);
-                    }
-                    if ui
-                        .interact(
-                            hide_button,
-                            egui::Id::new("keypet-hide-button"),
-                            egui::Sense::click(),
-                        )
-                        .clicked()
-                    {
-                        self.hide_overlay(ctx);
-                    }
-
-                    let handle = Rect::from_min_max(
-                        card.min + Vec2::new(14.0, 14.0),
-                        Pos2::new(card.right() - 92.0, card.bottom() - 12.0),
-                    );
+                if !self.mouse_passthrough_applied && self.settings.mode == DisplayMode::Keyboard {
                     let response = ui.interact(
-                        handle,
+                        area,
                         egui::Id::new("keypet-drag-handle"),
                         egui::Sense::drag(),
                     );
@@ -587,7 +458,7 @@ impl KeyPetApp {
                 Color32::from_rgba_unmultiplied(0, 0, 0, alpha),
             );
         }
-        // Settings need a readable backdrop; the floating pet/bar modes no longer use this card.
+        // Settings need a readable backdrop; the keyboard and bar overlays stay transparent.
         let alpha = 244u8;
         painter.rect_filled(
             card,
@@ -618,351 +489,15 @@ impl KeyPetApp {
         );
     }
 
-    fn paint_pet_backdrop(&self, painter: &egui::Painter, card: Rect) {
-        let opacity = self.settings.opacity;
-        for layer in 0..4 {
-            let grow = 5.0 + layer as f32 * 3.0;
-            painter.rect_filled(
-                card.expand(grow).translate(Vec2::new(0.0, 2.0)),
-                29.0 + grow,
-                Color32::from_rgba_unmultiplied(43, 65, 96, 22 - layer * 4),
-            );
-        }
-
-        let base_alpha = (244.0 * opacity).clamp(132.0, 244.0) as u8;
-        painter.rect_filled(
-            card,
-            28.0,
-            Color32::from_rgba_unmultiplied(230, 241, 252, base_alpha),
-        );
-
-        let window = Rect::from_min_size(
-            Pos2::new(card.left() + 36.0, card.top() + 56.0),
-            Vec2::new(146.0, 132.0),
-        );
-        painter.rect_filled(
-            window,
-            42.0,
-            Color32::from_rgba_unmultiplied(
-                153,
-                208,
-                240,
-                (195.0 * opacity).clamp(68.0, 195.0) as u8,
+    fn paint_keyboard_mode(&self, painter: &egui::Painter, area: Rect) {
+        let keyboard = Rect::from_center_size(
+            area.center(),
+            Vec2::new(
+                (area.width() - 20.0).max(1.0),
+                (area.height() - 24.0).max(1.0),
             ),
         );
-        painter.rect_stroke(
-            window,
-            42.0,
-            Stroke::new(
-                2.4_f32,
-                Color32::from_rgba_unmultiplied(255, 255, 255, (165.0 * opacity) as u8),
-            ),
-            StrokeKind::Inside,
-        );
-        ellipse(
-            painter,
-            Pos2::new(window.left() + 43.0, window.top() + 43.0),
-            Vec2::new(20.0, 8.0),
-            Color32::from_rgba_unmultiplied(255, 255, 255, (155.0 * opacity) as u8),
-        );
-        ellipse(
-            painter,
-            Pos2::new(window.left() + 55.0, window.top() + 38.0),
-            Vec2::new(14.0, 9.0),
-            Color32::from_rgba_unmultiplied(255, 255, 255, (155.0 * opacity) as u8),
-        );
-        painter.circle_filled(
-            Pos2::new(window.right() - 31.0, window.top() + 35.0),
-            13.0,
-            Color32::from_rgba_unmultiplied(255, 226, 157, (175.0 * opacity) as u8),
-        );
-
-        let desk = Rect::from_min_max(
-            Pos2::new(card.left() + 12.0, card.bottom() - 116.0),
-            Pos2::new(card.right() - 12.0, card.bottom() - 12.0),
-        );
-        painter.rect_filled(
-            desk,
-            24.0,
-            Color32::from_rgba_unmultiplied(
-                194,
-                216,
-                240,
-                (175.0 * opacity).clamp(62.0, 178.0) as u8,
-            ),
-        );
-        painter.rect_filled(
-            Rect::from_min_max(
-                Pos2::new(card.left() + 22.0, card.top() + 12.0),
-                Pos2::new(card.right() - 22.0, card.top() + 13.0),
-            ),
-            0.5,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 135),
-        );
-        painter.rect_stroke(
-            card,
-            28.0,
-            Stroke::new(
-                1.0_f32,
-                Color32::from_rgba_unmultiplied(255, 255, 255, (155.0 * opacity) as u8),
-            ),
-            StrokeKind::Inside,
-        );
-    }
-
-    fn paint_pet_controls(&self, painter: &egui::Painter, card: Rect) {
-        if self.mouse_passthrough_applied {
-            return;
-        }
-        let (settings_rect, hide_rect) = pet_action_rects(card);
-        for rect in [settings_rect, hide_rect] {
-            painter.rect_filled(
-                rect.translate(Vec2::new(0.0, 1.5)),
-                10.0,
-                Color32::from_rgba_unmultiplied(86, 109, 144, 38),
-            );
-            painter.rect_filled(
-                rect,
-                10.0,
-                Color32::from_rgba_unmultiplied(255, 255, 255, 232),
-            );
-            painter.rect_stroke(
-                rect,
-                10.0,
-                Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(183, 199, 221, 185)),
-                StrokeKind::Inside,
-            );
-        }
-
-        let icon = Color32::from_rgb(72, 91, 121);
-        for row in 0..3 {
-            let y = settings_rect.center().y - 5.0 + row as f32 * 5.0;
-            painter.line_segment(
-                [
-                    Pos2::new(settings_rect.center().x - 7.0, y),
-                    Pos2::new(settings_rect.center().x + 7.0, y),
-                ],
-                Stroke::new(1.5_f32, icon),
-            );
-            let knob_x = settings_rect.center().x
-                + match row {
-                    0 => -3.5,
-                    1 => 3.5,
-                    _ => -1.0,
-                };
-            painter.circle_filled(Pos2::new(knob_x, y), 2.0, Color32::WHITE);
-            painter.circle_filled(Pos2::new(knob_x, y), 1.2, icon);
-        }
-        painter.line_segment(
-            [
-                Pos2::new(hide_rect.center().x - 6.0, hide_rect.center().y),
-                Pos2::new(hide_rect.center().x + 6.0, hide_rect.center().y),
-            ],
-            Stroke::new(1.8_f32, icon),
-        );
-    }
-
-    fn paint_pet_mode(&self, painter: &egui::Painter, area: Rect) {
-        let card = area.shrink(6.0);
-        self.paint_pet_backdrop(painter, card);
-
-        let keyboard = self.settings.show_mini_keyboard.then(|| {
-            let width = (card.width() - 164.0).clamp(286.0, 364.0);
-            Rect::from_min_size(
-                Pos2::new(card.center().x - width * 0.5, card.bottom() - 102.0),
-                Vec2::new(width, 84.0),
-            )
-        });
-        let keyboard_top = keyboard.map(|rect| rect.top());
-        self.paint_pet_scene(painter, card, keyboard_top);
-
-        let history_rect = if let Some(keyboard) = keyboard {
-            Rect::from_min_size(
-                Pos2::new(card.right() - 236.0, keyboard.top() - 40.0),
-                Vec2::new(212.0, 28.0),
-            )
-        } else {
-            Rect::from_min_size(
-                Pos2::new(card.right() - 236.0, card.bottom() - 74.0),
-                Vec2::new(212.0, 28.0),
-            )
-        };
-        self.paint_recent(painter, history_rect);
-        if let Some(keyboard) = keyboard {
-            self.paint_mini_keyboard(painter, keyboard);
-        }
-        self.paint_pet_controls(painter, card);
-    }
-
-    fn paint_pet_scene(&self, painter: &egui::Painter, card: Rect, keyboard_top: Option<f32>) {
-        let time = self.started.elapsed().as_secs_f32();
-        let animate = self.settings.animate;
-        let scale = (0.72 * self.settings.pet_scale).clamp(0.50, 0.94);
-        let base_y = keyboard_top.map_or(card.bottom() - 28.0, |top| top + 12.0);
-        let base = Pos2::new(
-            card.left() + 112.0,
-            base_y + if animate { self.bounce_y * scale } else { 0.0 },
-        );
-        self.paint_cat(painter, base, scale, time, animate);
-
-        let speech_bottom = keyboard_top.map_or(card.bottom() - 94.0, |top| top - 70.0);
-        let speech_zone = Rect::from_min_max(
-            Pos2::new(card.left() + 158.0, card.top() + 48.0),
-            Pos2::new(card.right() - 22.0, speech_bottom),
-        );
-        self.paint_speech(painter, speech_zone);
-    }
-
-    fn paint_speech(&self, painter: &egui::Painter, rect: Rect) {
-        let alpha = self
-            .last_key_at
-            .map(|at| {
-                let age = at.elapsed().as_secs_f32();
-                if age < 1.45 {
-                    1.0
-                } else {
-                    ((2.35 - age) / 0.9).clamp(0.0, 1.0)
-                }
-            })
-            .unwrap_or(1.0);
-        if alpha <= 0.0 {
-            return;
-        }
-        let (label, hint) = match self.last_key {
-            Some(key) => (format!("{}!", friendly_name(key)), "按得不错"),
-            None => ("你好呀！".to_owned(), "随便按个键"),
-        };
-        let max_width = (rect.width() - 18.0).max(110.0);
-        let bubble_width =
-            (label.chars().count() as f32 * 9.5 + 36.0).clamp(118.0, max_width.min(194.0));
-        let bubble = Rect::from_min_size(
-            Pos2::new(rect.left() + 7.0, rect.top() + 8.0),
-            Vec2::new(bubble_width, 62.0),
-        );
-        let fill = with_alpha(Color32::from_rgb(255, 246, 226), alpha * 0.96);
-        painter.add(Shape::convex_polygon(
-            vec![
-                Pos2::new(bubble.left() + 20.0, bubble.bottom() - 1.0),
-                Pos2::new(bubble.left() - 8.0, bubble.bottom() + 7.0),
-                Pos2::new(bubble.left() + 36.0, bubble.bottom() - 1.0),
-            ],
-            fill,
-            Stroke::NONE,
-        ));
-        painter.rect_filled(bubble, 15.0, fill);
-        let label_size = if label.chars().count() <= 4 {
-            20.0
-        } else {
-            13.0
-        };
-        text(
-            painter,
-            Pos2::new(bubble.center().x, bubble.top() + 23.0),
-            &label,
-            label_size,
-            with_alpha(INK, alpha),
-            Align2::CENTER_CENTER,
-        );
-        text(
-            painter,
-            Pos2::new(bubble.center().x, bubble.top() + 43.0),
-            hint,
-            8.4,
-            with_alpha(Color32::from_rgb(120, 82, 78), alpha),
-            Align2::CENTER_CENTER,
-        );
-    }
-
-    fn paint_recent(&self, painter: &egui::Painter, rect: Rect) {
-        let items = self.displayed_history();
-        painter.rect_filled(
-            rect.translate(Vec2::new(0.0, 2.0)),
-            13.0,
-            Color32::from_rgba_unmultiplied(70, 94, 127, 28),
-        );
-        painter.rect_filled(
-            rect,
-            13.0,
-            Color32::from_rgba_unmultiplied(
-                255,
-                255,
-                255,
-                (218.0 * self.settings.opacity).clamp(112.0, 224.0) as u8,
-            ),
-        );
-        painter.rect_stroke(
-            rect,
-            13.0,
-            Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(180, 197, 220, 158)),
-            StrokeKind::Inside,
-        );
-        const LABEL_SIZE: f32 = 8.3;
-        const KEY_SIZE: f32 = 7.5;
-        const GAP: f32 = 5.0;
-        let label = "最近";
-        let label_width = approx_text_width(label, LABEL_SIZE);
-        text(
-            painter,
-            Pos2::new(rect.left() + 12.0, rect.center().y),
-            label,
-            LABEL_SIZE,
-            Color32::from_rgb(116, 133, 161),
-            Align2::LEFT_CENTER,
-        );
-        painter.circle_filled(
-            Pos2::new(rect.left() + 12.0 + label_width + 7.0, rect.center().y),
-            1.7,
-            TEAL,
-        );
-        let keys_left = rect.left() + 12.0 + label_width + 15.0;
-        let keys_right = rect.right() - 12.0;
-        if items.is_empty() {
-            text(
-                painter,
-                Pos2::new(keys_left, rect.center().y),
-                "等待输入",
-                KEY_SIZE,
-                Color32::from_rgb(139, 153, 177),
-                Align2::LEFT_CENTER,
-            );
-            return;
-        }
-
-        let available = (keys_right - keys_left).max(0.0);
-        let mut start = items.len();
-        let mut total_width = 0.0_f32;
-        for (count, index) in (0..items.len()).rev().enumerate() {
-            let key_width = approx_text_width(&compact_key_label(items[index]), KEY_SIZE);
-            let advance = key_width + if count == 0 { 0.0 } else { GAP };
-            if count >= self.settings.recent_count || total_width + advance > available {
-                break;
-            }
-            total_width += advance;
-            start = index;
-        }
-        if start == items.len() {
-            start = items.len() - 1;
-            total_width = approx_text_width(&compact_key_label(items[start]), KEY_SIZE);
-        }
-
-        let mut x = keys_right - total_width;
-        for index in start..items.len() {
-            let label = compact_key_label(items[index]);
-            let newest = index + 1 == items.len();
-            text(
-                painter,
-                Pos2::new(x, rect.center().y),
-                &label,
-                KEY_SIZE,
-                if newest {
-                    Color32::from_rgb(36, 155, 148)
-                } else {
-                    Color32::from_rgb(105, 122, 151)
-                },
-                Align2::LEFT_CENTER,
-            );
-            x += approx_text_width(&label, KEY_SIZE) + GAP;
-        }
+        self.paint_mini_keyboard(painter, keyboard);
     }
 
     fn paint_mini_keyboard(&self, painter: &egui::Painter, rect: Rect) {
@@ -1078,335 +613,141 @@ impl KeyPetApp {
             return;
         }
 
-        let base_key_size = 20.0_f32;
-        let base_plus_size = 15.0_f32;
-        let base_inner_gap = 6.5_f32;
-        let base_token_gap = 15.0_f32;
-        let pad_x = 23.0_f32;
-        let available_width = (area.width() - pad_x * 2.0 - 12.0).max(64.0);
+        let base_metrics = BarBoxMetrics {
+            key_size: 20.0,
+            plus_size: 15.0,
+            inner_gap: 6.5,
+            box_pad: 15.0,
+            box_gap: 8.0,
+            min_width: 42.0,
+        };
+        let available_width = (area.width() - 24.0).max(base_metrics.min_width);
         let mut first = 0;
         while first + 1 < tokens.len()
-            && bar_tokens_width(
-                &tokens[first..],
-                base_key_size,
-                base_plus_size,
-                base_inner_gap,
-                base_token_gap,
-            ) > available_width
+            && bar_boxes_width(painter, &tokens[first..], base_metrics) > available_width
         {
             first += 1;
         }
         let visible = &tokens[first..];
-        let base_width = bar_tokens_width(
-            visible,
-            base_key_size,
-            base_plus_size,
-            base_inner_gap,
-            base_token_gap,
-        );
+        let base_width = bar_boxes_width(painter, visible, base_metrics);
         let scale = (available_width / base_width.max(1.0)).min(1.0);
-        let key_size = base_key_size * scale;
-        let plus_size = base_plus_size * scale;
-        let inner_gap = base_inner_gap * scale;
-        let token_gap = base_token_gap * scale;
-        let plus_width = approx_text_width("+", plus_size);
-        let content_width = bar_tokens_width(visible, key_size, plus_size, inner_gap, token_gap);
-        let pill_width = (content_width + pad_x * 2.0)
-            .max(72.0)
-            .min((area.width() - 12.0).max(72.0));
-        let pill = Rect::from_center_size(area.center(), Vec2::new(pill_width, 52.0));
+        let metrics = BarBoxMetrics {
+            key_size: base_metrics.key_size * scale,
+            plus_size: base_metrics.plus_size * scale,
+            inner_gap: base_metrics.inner_gap * scale,
+            box_pad: base_metrics.box_pad * scale,
+            box_gap: base_metrics.box_gap * scale,
+            min_width: base_metrics.min_width * scale,
+        };
+        let plus_width = measured_text_width(painter, "+", metrics.plus_size);
+        let box_widths: Vec<f32> = visible
+            .iter()
+            .map(|token| bar_box_width(painter, token, metrics))
+            .collect();
+        let total_width = box_widths.iter().sum::<f32>()
+            + visible.len().saturating_sub(1) as f32 * metrics.box_gap;
+        let mut box_left = area.center().x - total_width * 0.5;
+        let box_height = 46.0_f32;
 
-        for layer in 0..3 {
-            let expand = 1.0 + layer as f32 * 2.0;
-            painter.rect_filled(
-                pill.expand(expand),
-                17.0 + expand,
-                Color32::from_rgba_unmultiplied(0, 0, 0, ((30 - layer * 7) as f32 * fade) as u8),
-            );
-        }
-        let pill_alpha = (242.0 * self.settings.opacity * fade).clamp(0.0, 255.0) as u8;
-        painter.rect_filled(
-            pill,
-            17.0,
-            Color32::from_rgba_unmultiplied(20, 23, 38, pill_alpha),
-        );
-        painter.rect_stroke(
-            pill,
-            17.0,
-            Stroke::new(
-                1.0_f32,
-                Color32::from_rgba_unmultiplied(
-                    111,
-                    231,
-                    221,
-                    (82.0 * self.settings.opacity * fade) as u8,
-                ),
-            ),
-            StrokeKind::Inside,
-        );
-
-        let mut x = pill.center().x - content_width * 0.5;
-        for (token_index, token) in visible.iter().enumerate() {
+        for (token_index, (token, box_width)) in visible.iter().zip(box_widths.iter()).enumerate() {
             let is_latest_token = token_index + 1 == visible.len();
+            let box_rect = Rect::from_min_size(
+                Pos2::new(box_left, area.center().y - box_height * 0.5),
+                Vec2::new(*box_width, box_height),
+            );
+            let box_alpha =
+                (242.0 * self.settings.opacity * fade * if is_latest_token { 1.0 } else { 0.82 })
+                    .clamp(0.0, 255.0) as u8;
+
+            for layer in 0..2 {
+                let expand = 1.0 + layer as f32 * 2.0;
+                painter.rect_filled(
+                    box_rect.expand(expand).translate(Vec2::new(0.0, 1.2)),
+                    15.0 + expand,
+                    Color32::from_rgba_unmultiplied(
+                        0,
+                        0,
+                        0,
+                        ((24 - layer * 7) as f32 * fade) as u8,
+                    ),
+                );
+            }
+            painter.rect_filled(
+                box_rect,
+                15.0,
+                Color32::from_rgba_unmultiplied(
+                    if is_latest_token { 20 } else { 27 },
+                    if is_latest_token { 23 } else { 31 },
+                    if is_latest_token { 38 } else { 48 },
+                    box_alpha,
+                ),
+            );
+            painter.rect_stroke(
+                box_rect,
+                15.0,
+                Stroke::new(
+                    1.0_f32,
+                    if is_latest_token {
+                        Color32::from_rgba_unmultiplied(
+                            111,
+                            231,
+                            221,
+                            (108.0 * self.settings.opacity * fade) as u8,
+                        )
+                    } else {
+                        Color32::from_rgba_unmultiplied(
+                            190,
+                            202,
+                            228,
+                            (34.0 * self.settings.opacity * fade) as u8,
+                        )
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+
             let labels: Vec<&str> = token.iter().map(|key| bar_key_label(*key)).collect();
             let label_widths: Vec<f32> = labels
                 .iter()
-                .map(|label| approx_text_width(label, key_size))
+                .map(|label| measured_text_width(painter, label, metrics.key_size))
                 .collect();
+            let token_width = bar_token_width(painter, token, metrics);
+            let mut x = box_rect.center().x - token_width * 0.5;
             for (index, (key, label)) in token.iter().zip(labels.iter()).enumerate() {
                 let color = if is_modifier(*key) {
                     if is_latest_token {
                         Color32::from_rgb(187, 199, 224)
                     } else {
-                        Color32::from_rgb(143, 154, 181)
+                        Color32::from_rgb(139, 150, 176)
                     }
                 } else if is_latest_token {
                     TEXT
                 } else {
-                    Color32::from_rgb(202, 211, 229)
+                    Color32::from_rgb(190, 200, 221)
                 };
                 text(
                     painter,
-                    Pos2::new(x, pill.center().y),
+                    Pos2::new(x, box_rect.center().y),
                     label,
-                    key_size,
+                    metrics.key_size,
                     with_alpha(color, fade),
                     Align2::LEFT_CENTER,
                 );
                 x += label_widths[index];
                 if index + 1 < token.len() {
-                    x += inner_gap;
+                    x += metrics.inner_gap;
                     text(
                         painter,
-                        Pos2::new(x + plus_width * 0.5, pill.center().y),
+                        Pos2::new(x + plus_width * 0.5, box_rect.center().y),
                         "+",
-                        plus_size,
-                        with_alpha(TEAL, fade * if is_latest_token { 0.95 } else { 0.62 }),
+                        metrics.plus_size,
+                        with_alpha(TEAL, fade * if is_latest_token { 0.95 } else { 0.55 }),
                         Align2::CENTER_CENTER,
                     );
-                    x += plus_width + inner_gap;
+                    x += plus_width + metrics.inner_gap;
                 }
             }
-            if token_index + 1 < visible.len() {
-                x += token_gap;
-            }
-        }
-    }
-
-    fn paint_cat(&self, painter: &egui::Painter, base: Pos2, s: f32, time: f32, animate: bool) {
-        let breathe = if animate { (time * 2.2).sin() * s } else { 0.0 };
-        let head_center = Pos2::new(base.x, base.y - 84.0 * s + breathe * 0.7);
-        let ear_wiggle = if animate { (time * 2.5).sin() * s } else { 0.0 };
-
-        ellipse(
-            painter,
-            Pos2::new(base.x, base.y + 3.0 * s),
-            Vec2::new(52.0 * s, 7.5 * s),
-            Color32::from_rgba_unmultiplied(0, 0, 0, 48),
-        );
-
-        for i in 0..=8 {
-            let t = i as f32 / 8.0;
-            let tail_x = base.x + 26.0 * s + 42.0 * s * t + 11.0 * s * (t * 3.2).sin();
-            let tail_y = base.y - 30.0 * s - 42.0 * s * (t * 1.9).sin();
-            painter.circle_filled(
-                Pos2::new(tail_x, tail_y),
-                (8.0 - 3.6 * t) * s,
-                if i % 3 == 0 { FUR_LIGHT } else { FUR },
-            );
-        }
-
-        let body_center = Pos2::new(base.x, base.y - 35.0 * s + breathe);
-        painter.rect_filled(
-            Rect::from_center_size(body_center, Vec2::new(77.0 * s, 64.0 * s)),
-            29.0 * s,
-            FUR,
-        );
-        ellipse(
-            painter,
-            Pos2::new(body_center.x, body_center.y + 12.0 * s),
-            Vec2::new(23.0 * s, 19.0 * s),
-            CREAM,
-        );
-        ellipse(
-            painter,
-            Pos2::new(base.x - 23.0 * s, base.y - 8.0 * s),
-            Vec2::new(17.0 * s, 8.0 * s),
-            FUR_LIGHT,
-        );
-        ellipse(
-            painter,
-            Pos2::new(base.x + 23.0 * s, base.y - 8.0 * s),
-            Vec2::new(17.0 * s, 8.0 * s),
-            FUR_LIGHT,
-        );
-
-        painter.add(Shape::convex_polygon(
-            vec![
-                Pos2::new(head_center.x - 34.0 * s, head_center.y - 15.0 * s),
-                Pos2::new(
-                    head_center.x - 28.0 * s + ear_wiggle,
-                    head_center.y - 51.0 * s,
-                ),
-                Pos2::new(head_center.x - 5.0 * s, head_center.y - 30.0 * s),
-            ],
-            FUR,
-            Stroke::NONE,
-        ));
-        painter.add(Shape::convex_polygon(
-            vec![
-                Pos2::new(head_center.x + 34.0 * s, head_center.y - 15.0 * s),
-                Pos2::new(
-                    head_center.x + 28.0 * s - ear_wiggle,
-                    head_center.y - 51.0 * s,
-                ),
-                Pos2::new(head_center.x + 5.0 * s, head_center.y - 30.0 * s),
-            ],
-            FUR,
-            Stroke::NONE,
-        ));
-        painter.add(Shape::convex_polygon(
-            vec![
-                Pos2::new(head_center.x - 27.0 * s, head_center.y - 21.0 * s),
-                Pos2::new(
-                    head_center.x - 24.0 * s + ear_wiggle,
-                    head_center.y - 42.0 * s,
-                ),
-                Pos2::new(head_center.x - 13.0 * s, head_center.y - 29.0 * s),
-            ],
-            PINK,
-            Stroke::NONE,
-        ));
-        painter.add(Shape::convex_polygon(
-            vec![
-                Pos2::new(head_center.x + 27.0 * s, head_center.y - 21.0 * s),
-                Pos2::new(
-                    head_center.x + 24.0 * s - ear_wiggle,
-                    head_center.y - 42.0 * s,
-                ),
-                Pos2::new(head_center.x + 13.0 * s, head_center.y - 29.0 * s),
-            ],
-            PINK,
-            Stroke::NONE,
-        ));
-
-        painter.circle_filled(head_center, 38.0 * s, FUR);
-        ellipse(
-            painter,
-            Pos2::new(head_center.x, head_center.y + 17.0 * s),
-            Vec2::new(20.0 * s, 13.0 * s),
-            FUR_LIGHT,
-        );
-
-        let blink_cycle = time % 4.8;
-        let blink = if animate && blink_cycle > 4.31 {
-            (1.0 - ((blink_cycle - 4.46).abs() / 0.15)).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let eye_h = 9.0 * (1.0 - blink * 0.88) * s;
-        for sx in [-14.0, 14.0] {
-            ellipse(
-                painter,
-                Pos2::new(head_center.x + sx * s, head_center.y - 4.0 * s),
-                Vec2::new(4.2 * s, (eye_h * 0.5).max(0.8)),
-                INK,
-            );
-            if blink < 0.45 {
-                painter.circle_filled(
-                    Pos2::new(head_center.x + (sx - 1.3) * s, head_center.y - 7.0 * s),
-                    1.2 * s,
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 225),
-                );
-            }
-        }
-        painter.circle_filled(
-            Pos2::new(head_center.x - 22.0 * s, head_center.y + 9.0 * s),
-            4.8 * s,
-            Color32::from_rgba_unmultiplied(255, 143, 163, 105),
-        );
-        painter.circle_filled(
-            Pos2::new(head_center.x + 22.0 * s, head_center.y + 9.0 * s),
-            4.8 * s,
-            Color32::from_rgba_unmultiplied(255, 143, 163, 105),
-        );
-        painter.circle_filled(
-            Pos2::new(head_center.x, head_center.y + 8.0 * s),
-            2.2 * s,
-            PINK,
-        );
-        for side in [-1.0, 1.0] {
-            painter.line_segment(
-                [
-                    Pos2::new(head_center.x + side * 3.0 * s, head_center.y + 12.0 * s),
-                    Pos2::new(head_center.x + side * 7.0 * s, head_center.y + 15.0 * s),
-                ],
-                Stroke::new(1.0_f32, INK),
-            );
-            for dy in [-2.0, 5.0] {
-                painter.line_segment(
-                    [
-                        Pos2::new(
-                            head_center.x + side * 23.0 * s,
-                            head_center.y + (6.0 + dy) * s,
-                        ),
-                        Pos2::new(
-                            head_center.x + side * 35.0 * s,
-                            head_center.y + (4.0 + dy * 1.3) * s,
-                        ),
-                    ],
-                    Stroke::new(0.75_f32, Color32::from_rgba_unmultiplied(74, 45, 54, 125)),
-                );
-            }
-        }
-
-        let neck = Pos2::new(head_center.x, head_center.y + 34.0 * s);
-        painter.add(Shape::convex_polygon(
-            vec![
-                neck,
-                Pos2::new(neck.x - 13.0 * s, neck.y - 6.0 * s),
-                Pos2::new(neck.x - 13.0 * s, neck.y + 6.0 * s),
-            ],
-            TEAL,
-            Stroke::NONE,
-        ));
-        painter.add(Shape::convex_polygon(
-            vec![
-                neck,
-                Pos2::new(neck.x + 13.0 * s, neck.y - 6.0 * s),
-                Pos2::new(neck.x + 13.0 * s, neck.y + 6.0 * s),
-            ],
-            TEAL,
-            Stroke::NONE,
-        ));
-        painter.circle_filled(neck, 3.3 * s, Color32::from_rgb(80, 196, 186));
-
-        for particle in &self.particles {
-            let life = (particle.life / particle.max_life).clamp(0.0, 1.0);
-            let pos = Pos2::new(
-                head_center.x + particle.x * s,
-                head_center.y + particle.y * s,
-            );
-            let color = with_alpha(particle.color, life);
-            let size = particle.size * s * (0.55 + life * 0.7);
-            if particle.seed % 2 == 0 {
-                painter.circle_filled(pos, size, color);
-            } else {
-                painter.line_segment(
-                    [
-                        Pos2::new(pos.x - size, pos.y),
-                        Pos2::new(pos.x + size, pos.y),
-                    ],
-                    Stroke::new(1.1_f32, color),
-                );
-                painter.line_segment(
-                    [
-                        Pos2::new(pos.x, pos.y - size),
-                        Pos2::new(pos.x, pos.y + size),
-                    ],
-                    Stroke::new(1.1_f32, color),
-                );
-            }
+            box_left += box_width + metrics.box_gap;
         }
     }
 }
@@ -1433,7 +774,7 @@ impl KeyPetApp {
                         ui.vertical(|ui| {
                             ui.label(RichText::new("KeyPet 设置").size(21.0).strong());
                             ui.label(
-                                RichText::new("小巧、半透明、完全本地的键盘桌宠")
+                                RichText::new("紧凑、透明、完全本地运行的按键显示工具")
                                     .size(10.0)
                                     .color(MUTED),
                             );
@@ -1458,7 +799,7 @@ impl KeyPetApp {
                         }
                     });
                     ui.label(
-                        RichText::new("点击完成后应用模式与窗口尺寸。")
+                        RichText::new("点击“应用并关闭”后切换模式并调整窗口。")
                             .size(9.5)
                             .color(MUTED),
                     );
@@ -1467,7 +808,7 @@ impl KeyPetApp {
 
                     ui.horizontal_top(|ui| {
                         ui.allocate_ui_with_layout(
-                            Vec2::new(212.0, 158.0),
+                            Vec2::new(212.0, 96.0),
                             Layout::top_down(Align::LEFT),
                             |ui| {
                                 ui.spacing_mut().slider_width = 142.0;
@@ -1479,32 +820,28 @@ impl KeyPetApp {
                                         })
                                         .text("透明度"),
                                 );
-                                ui.add_enabled_ui(draft.mode == DisplayMode::Pet, |ui| {
-                                    ui.add(
-                                        egui::Slider::new(&mut draft.pet_scale, 0.7..=1.3)
-                                            .custom_formatter(|value, _| {
-                                                format!("{:.0}%", value * 100.0)
-                                            })
-                                            .text("桌宠大小"),
-                                    );
-                                    ui.checkbox(&mut draft.show_mini_keyboard, RichText::new("迷你键盘（默认显示）").size(12.0).color(TEXT));
-                                });
-                                ui.add_enabled_ui(draft.mode == DisplayMode::Pet, |ui| {
-                                    ui.add(
-                                        egui::Slider::new(&mut draft.recent_count, 4..=24)
-                                            .text("桌宠历史按键"),
-                                    );
-                                });
+                                ui.label(
+                                    RichText::new("透明键盘始终显示白色 60% 小键盘。")
+                                        .size(9.0)
+                                        .color(MUTED),
+                                );
+                                ui.label(
+                                    RichText::new("弹幕模式会自动隐藏，并仅保留最近按键。")
+                                        .size(9.0)
+                                        .color(MUTED),
+                                );
                             },
                         );
                         ui.add_space(12.0);
                         ui.allocate_ui_with_layout(
-                            Vec2::new(222.0, 158.0),
+                            Vec2::new(222.0, 96.0),
                             Layout::top_down(Align::LEFT),
                             |ui| {
                                 ui.label(RichText::new("行为").size(9.0).color(MUTED));
-                                ui.checkbox(&mut draft.animate, RichText::new("桌宠动画").size(12.5).color(TEXT));
-                                ui.checkbox(&mut draft.show_modifiers, RichText::new("显示 Ctrl / Shift 等修饰键").size(12.0).color(TEXT));
+                                ui.checkbox(
+                                    &mut draft.click_through,
+                                    RichText::new("鼠标穿透（不挡桌面）").size(12.0).color(TEXT),
+                                );
                                 ui.add_enabled_ui(draft.mode == DisplayMode::Bar, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.label(
@@ -1521,10 +858,9 @@ impl KeyPetApp {
                                         );
                                     });
                                 });
-                                ui.checkbox(&mut draft.click_through, RichText::new("鼠标穿透（不挡桌面）").size(12.0).color(TEXT));
                                 ui.label(
                                     RichText::new(
-                                        "随时可按 Ctrl+Alt+L 切换鼠标穿透。",
+                                        "按 Ctrl+Alt+L 切换；关闭穿透后可拖动键盘。",
                                     )
                                     .size(9.0)
                                     .color(MUTED),
@@ -1538,7 +874,7 @@ impl KeyPetApp {
                     ui.label(RichText::new("快捷键").size(9.0).color(MUTED));
                     ui.label(
                         RichText::new(
-                            "Ctrl+Alt+S 设置   Ctrl+Alt+B 桌宠/弹幕   Ctrl+Alt+L 鼠标   Ctrl+Alt+H 隐藏   Ctrl+Alt+Q 退出",
+                            "Ctrl+Alt+S 设置   Ctrl+Alt+B 键盘/弹幕   Ctrl+Alt+L 鼠标   Ctrl+Alt+H 隐藏   Ctrl+Alt+Q 退出",
                         )
                         .size(9.5)
                         .color(TEXT),
@@ -1588,20 +924,15 @@ impl eframe::App for KeyPetApp {
         self.tick(ctx);
         self.paint(ctx);
 
-        let busy = self.settings.animate
-            && (self
+        let keycap_busy = self.settings.mode == DisplayMode::Keyboard
+            && self
                 .last_key_at
-                .is_some_and(|at| at.elapsed() < Duration::from_millis(900))
-                || !self.particles.is_empty()
-                || self.bounce_velocity.abs() > 0.5);
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(360));
         let bar_busy = self.settings.mode == DisplayMode::Bar && self.bar_alpha() > 0.0;
         if self.settings_open {
             ctx.request_repaint_after(Duration::from_millis(120));
-        } else if bar_busy || busy {
+        } else if bar_busy || keycap_busy {
             ctx.request_repaint_after(Duration::from_millis(16));
-        } else if self.settings.animate {
-            // Low-cost idle animation. Key events request an immediate frame.
-            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 
@@ -1652,37 +983,6 @@ fn bar_key_label(key: Keycode) -> &'static str {
     }
 }
 
-fn compact_key_label(key: Keycode) -> String {
-    let name = friendly_name(key);
-    if name.chars().count() <= 2 {
-        return name.to_owned();
-    }
-    match key {
-        Keycode::Space => "SP".to_owned(),
-        Keycode::Enter => "ENT".to_owned(),
-        Keycode::Backspace => "BS".to_owned(),
-        Keycode::Escape => "ESC".to_owned(),
-        Keycode::Tab => "TAB".to_owned(),
-        Keycode::CapsLock => "CAP".to_owned(),
-        Keycode::Delete => "DEL".to_owned(),
-        Keycode::Insert => "INS".to_owned(),
-        Keycode::PageUp => "PGU".to_owned(),
-        Keycode::PageDown => "PGD".to_owned(),
-        Keycode::Up => "UP".to_owned(),
-        Keycode::Down => "DN".to_owned(),
-        Keycode::Left => "LF".to_owned(),
-        Keycode::Right => "RT".to_owned(),
-        Keycode::LShift | Keycode::RShift => "SHF".to_owned(),
-        Keycode::LControl | Keycode::RControl => "CTL".to_owned(),
-        Keycode::LAlt | Keycode::RAlt => "ALT".to_owned(),
-        Keycode::LMeta | Keycode::RMeta => "WIN".to_owned(),
-        _ => {
-            let short: String = name.chars().take(4).collect();
-            short
-        }
-    }
-}
-
 fn text(
     painter: &egui::Painter,
     pos: Pos2,
@@ -1690,14 +990,14 @@ fn text(
     size: f32,
     color: Color32,
     anchor: Align2,
-) {
+) -> Rect {
     painter.text(
         pos,
         anchor,
         value,
         FontId::new(size, FontFamily::Proportional),
         color,
-    );
+    )
 }
 
 fn with_alpha(color: Color32, alpha: f32) -> Color32 {
@@ -1736,64 +1036,37 @@ fn collect_bar_tokens<'a>(
     tokens[start..].to_vec()
 }
 
-fn bar_token_width(token: &[Keycode], key_size: f32, plus_size: f32, inner_gap: f32) -> f32 {
+fn measured_text_width(painter: &egui::Painter, value: &str, size: f32) -> f32 {
+    painter
+        .layout_no_wrap(
+            value.to_owned(),
+            FontId::new(size, FontFamily::Proportional),
+            Color32::WHITE,
+        )
+        .size()
+        .x
+}
+
+fn bar_token_width(painter: &egui::Painter, token: &[Keycode], metrics: BarBoxMetrics) -> f32 {
     let labels_width: f32 = token
         .iter()
-        .map(|key| approx_text_width(bar_key_label(*key), key_size))
+        .map(|key| measured_text_width(painter, bar_key_label(*key), metrics.key_size))
         .sum();
     labels_width
         + token.len().saturating_sub(1) as f32
-            * (approx_text_width("+", plus_size) + inner_gap * 2.0)
+            * (measured_text_width(painter, "+", metrics.plus_size) + metrics.inner_gap * 2.0)
 }
 
-fn bar_tokens_width(
-    tokens: &[&[Keycode]],
-    key_size: f32,
-    plus_size: f32,
-    inner_gap: f32,
-    token_gap: f32,
-) -> f32 {
+fn bar_box_width(painter: &egui::Painter, token: &[Keycode], metrics: BarBoxMetrics) -> f32 {
+    (bar_token_width(painter, token, metrics) + metrics.box_pad * 2.0).max(metrics.min_width)
+}
+
+fn bar_boxes_width(painter: &egui::Painter, tokens: &[&[Keycode]], metrics: BarBoxMetrics) -> f32 {
     let width: f32 = tokens
         .iter()
-        .map(|token| bar_token_width(token, key_size, plus_size, inner_gap))
+        .map(|token| bar_box_width(painter, token, metrics))
         .sum();
-    width + tokens.len().saturating_sub(1) as f32 * token_gap
-}
-
-fn approx_text_width(value: &str, size: f32) -> f32 {
-    value
-        .chars()
-        .map(|ch| {
-            if ch == ' ' {
-                size * 0.34
-            } else if ch.is_ascii() {
-                size * 0.58
-            } else {
-                size
-            }
-        })
-        .sum()
-}
-
-fn ellipse(painter: &egui::Painter, center: Pos2, radii: Vec2, color: Color32) {
-    let points: Vec<Pos2> = (0..36)
-        .map(|i| {
-            let angle = i as f32 / 36.0 * std::f32::consts::TAU;
-            Pos2::new(
-                center.x + angle.cos() * radii.x,
-                center.y + angle.sin() * radii.y,
-            )
-        })
-        .collect();
-    painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
-}
-
-fn pet_action_rects(card: Rect) -> (Rect, Rect) {
-    let mid = card.bottom() - 34.0;
-    (
-        Rect::from_center_size(Pos2::new(card.right() - 59.0, mid), Vec2::new(27.0, 27.0)),
-        Rect::from_center_size(Pos2::new(card.right() - 28.0, mid), Vec2::new(27.0, 27.0)),
-    )
+    width + tokens.len().saturating_sub(1) as f32 * metrics.box_gap
 }
 
 fn install_ui_fonts(ctx: &egui::Context) {

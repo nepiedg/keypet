@@ -62,13 +62,13 @@ fn parse_args() -> Result<(Settings, bool, bool), String> {
             "--demo" => demo = true,
             "--settings" => open_settings = true,
             "--unlocked" => settings.click_through = false,
-            "--pet" => settings.mode = DisplayMode::Pet,
+            "--keyboard" | "--pet" => settings.mode = DisplayMode::Keyboard,
             "--bar" => settings.mode = DisplayMode::Bar,
             "-h" | "--help" => {
-                return Err("KeyPet - 半透明桌面键盘桌宠 / 弹幕\n\n\
-                     用法: keypet [--pet|--bar] [--demo] [--settings] [--unlocked]\n\n\
+                return Err("KeyPet - 透明悬浮键盘 / 桌面弹幕\n\n\
+                     用法: keypet [--keyboard|--bar] [--demo] [--settings] [--unlocked]\n\n\
                      选项:\n\
-                       --pet        桌宠模式（默认，带迷你键盘）\n\
+                       --keyboard   透明键盘模式（默认，仅显示 60% 小键盘）\n\
                        --bar        桌面弹幕模式（一行显示最近按键，自动隐藏）\n\
                        --settings   启动后直接打开设置\n\
                        --demo       循环演示打字动画（不读取真实键盘）\n\
@@ -76,7 +76,7 @@ fn parse_args() -> Result<(Settings, bool, bool), String> {
                        -h, --help   显示帮助\n\n\
                      全局快捷键（鼠标穿透时也可用）:\n\
                        Ctrl+Alt+S   打开/关闭设置\n\
-                       Ctrl+Alt+B   切换 桌宠 / 桌面弹幕\n\
+                       Ctrl+Alt+B   切换 透明键盘 / 桌面弹幕\n\
                        Ctrl+Alt+L   切换 鼠标穿透 / 可拖动\n\
                        Ctrl+Alt+H   隐藏 / 显示悬浮层\n\
                        Ctrl+Alt+方向键  微调位置\n\

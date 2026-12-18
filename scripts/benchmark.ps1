@@ -9,7 +9,7 @@ if (-not (Test-Path $exe)) {
     Push-Location $root
     try { cargo build --release } finally { Pop-Location }
 }
-$proc = Start-Process -FilePath $exe -ArgumentList "--pet" -PassThru
+$proc = Start-Process -FilePath $exe -ArgumentList "--keyboard" -PassThru
 try {
     Start-Sleep -Seconds 4
     $p = Get-Process -Id $proc.Id

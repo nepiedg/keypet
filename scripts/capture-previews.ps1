@@ -7,8 +7,8 @@ $bg = Start-Process powershell.exe -ArgumentList "-NoProfile","-STA","-File",(Jo
 try {
     Start-Sleep -Milliseconds 1200
     $cases = @(
-        @{ Name = "preview-pet.png"; Args = @("--demo","--pet"); DelayMs = 4000 },
-        @{ Name = "preview-danmaku.png"; Args = @("--demo","--bar"); DelayMs = 1000 },
+        @{ Name = "preview-keyboard.png"; Args = @("--demo","--keyboard"); DelayMs = 4000 },
+        @{ Name = "preview-danmaku.png"; Args = @("--demo","--bar"); DelayMs = 3300 },
         @{ Name = "preview-settings.png"; Args = @("--settings"); DelayMs = 4000 }
     )
     foreach ($case in $cases) {
