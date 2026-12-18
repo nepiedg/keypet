@@ -60,7 +60,7 @@ impl Settings {
     }
 
     pub fn settings_window_size() -> [f32; 2] {
-        [520.0, 332.0]
+        [520.0, 350.0]
     }
 
     pub fn load() -> Self {

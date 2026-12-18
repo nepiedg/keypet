@@ -12,6 +12,7 @@ use crate::input::{start_input, InputEvent};
 use crate::keys::{friendly_name, is_modifier, Keycode, ROWS};
 use crate::overlay;
 use crate::settings::{DisplayMode, Settings};
+use crate::tray::{SystemTray, TrayAction};
 
 pub const WINDOW_TITLE: &str = "KeyPet Overlay";
 
@@ -48,6 +49,7 @@ pub struct KeyPetApp {
     settings_status: String,
 
     input_events: Receiver<InputEvent>,
+    tray: Option<SystemTray>,
     hardware_down: HashSet<Keycode>,
     demo_down: HashSet<Keycode>,
 
@@ -89,6 +91,10 @@ impl KeyPetApp {
 
         let (tx, input_events) = mpsc::channel();
         start_input(cc.egui_ctx.clone(), tx);
+        let (tray, initial_status) = match SystemTray::new(&cc.egui_ctx) {
+            Ok(tray) => (Some(tray), "修改会自动保存".to_owned()),
+            Err(error) => (None, format!("系统托盘不可用：{error}")),
+        };
 
         let now = Instant::now();
         let initial = if config.open_settings {
@@ -103,8 +109,9 @@ impl KeyPetApp {
             settings_open: config.open_settings,
             settings_dirty: false,
             settings_changed_at: now,
-            settings_status: "修改会自动保存".to_owned(),
+            settings_status: initial_status,
             input_events,
+            tray,
             hardware_down: HashSet::new(),
             demo_down: HashSet::new(),
             last_key: None,
@@ -131,6 +138,14 @@ impl KeyPetApp {
 
         while let Ok(event) = self.input_events.try_recv() {
             self.process_input_event(event, ctx, now);
+        }
+        let tray_actions = self
+            .tray
+            .as_ref()
+            .map(SystemTray::drain_actions)
+            .unwrap_or_default();
+        for action in tray_actions {
+            self.handle_tray_action(action, ctx);
         }
         if self.demo {
             self.tick_demo(now);
@@ -173,18 +188,11 @@ impl KeyPetApp {
                 true
             }
             Keycode::B => {
-                self.settings.mode = match self.settings.mode {
-                    DisplayMode::Keyboard => DisplayMode::Bar,
-                    DisplayMode::Bar => DisplayMode::Keyboard,
-                };
-                self.settings_open = false;
-                self.mark_settings_dirty();
-                self.request_placement(180);
+                self.toggle_mode(ctx);
                 true
             }
             Keycode::L => {
-                self.settings.click_through = !self.settings.click_through;
-                self.mark_settings_dirty();
+                self.toggle_click_through();
                 true
             }
             Keycode::H => {
@@ -209,12 +217,59 @@ impl KeyPetApp {
                 true
             }
             Keycode::Q => {
-                let _ = self.settings.save();
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                self.quit(ctx);
                 true
             }
             _ => false,
         }
+    }
+
+    fn handle_tray_action(&mut self, action: TrayAction, ctx: &egui::Context) {
+        match action {
+            TrayAction::OpenSettings => self.open_settings(ctx),
+            TrayAction::ToggleSettings => self.toggle_settings(ctx),
+            TrayAction::ToggleMode => self.toggle_mode(ctx),
+            TrayAction::ToggleClickThrough => self.toggle_click_through(),
+            TrayAction::ToggleVisibility => {
+                if self.hidden {
+                    self.show_overlay(ctx);
+                } else {
+                    self.hide_overlay(ctx);
+                }
+            }
+            TrayAction::Quit => self.quit(ctx),
+        }
+    }
+
+    fn open_settings(&mut self, ctx: &egui::Context) {
+        if self.hidden {
+            self.show_overlay(ctx);
+        }
+        if !self.settings_open {
+            self.toggle_settings(ctx);
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn toggle_mode(&mut self, ctx: &egui::Context) {
+        self.settings.mode = match self.settings.mode {
+            DisplayMode::Keyboard => DisplayMode::Bar,
+            DisplayMode::Bar => DisplayMode::Keyboard,
+        };
+        self.settings_open = false;
+        self.mark_settings_dirty();
+        self.request_placement(180);
+        ctx.request_repaint();
+    }
+
+    fn toggle_click_through(&mut self) {
+        self.settings.click_through = !self.settings.click_through;
+        self.mark_settings_dirty();
+    }
+
+    fn quit(&mut self, ctx: &egui::Context) {
+        let _ = self.settings.save();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     fn hide_overlay(&mut self, ctx: &egui::Context) {
@@ -441,7 +496,8 @@ impl KeyPetApp {
                         egui::Id::new("keypet-drag-handle"),
                         egui::Sense::drag(),
                     );
-                    if response.drag_started() {
+                    let response = response.on_hover_cursor(egui::CursorIcon::Grab);
+                    if response.dragged() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                     }
                 }
@@ -878,6 +934,11 @@ impl KeyPetApp {
                         )
                         .size(9.5)
                         .color(TEXT),
+                    );
+                    ui.label(
+                        RichText::new("系统托盘：左键打开设置，右键切换模式、穿透、显示或退出")
+                            .size(9.0)
+                            .color(MUTED),
                     );
                     ui.label(
                         RichText::new(format!("配置文件：{config_path}"))

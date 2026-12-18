@@ -1,10 +1,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod icon;
 mod input;
 mod keys;
 mod overlay;
 mod settings;
+mod tray;
+
+use std::sync::Arc;
 
 use app::{AppConfig, KeyPetApp, WINDOW_TITLE};
 use settings::{DisplayMode, Settings};
@@ -32,6 +36,7 @@ fn main() -> eframe::Result<()> {
         .with_transparent(true)
         .with_always_on_top()
         .with_taskbar(false)
+        .with_icon(Arc::new(icon::egui_icon()))
         .with_mouse_passthrough(passthrough);
 
     let options = eframe::NativeOptions {
