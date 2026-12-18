@@ -1,0 +1,21 @@
+﻿[package]
+name = "keypet"
+version = "0.1.0"
+edition = "2021"
+description = "A tiny always-on-top desktop keyboard pet with pet and floating danmaku modes"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+incremental = false
+
+
